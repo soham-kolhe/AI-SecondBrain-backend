@@ -6,9 +6,10 @@ const { chatModel, embeddings } = require("../services/aiService");
 const { Pinecone } = require("@pinecone-database/pinecone");
 
 exports.getSessions = async (req, res) => {
-  if (!req.user) return res.json([]);
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json([]);
   try {
-    const sessions = await ChatSession.find({ userId: req.user.id })
+    const sessions = await ChatSession.find({ userId: ownerId })
       .select("title updatedAt")
       .sort({ updatedAt: -1 });
     res.json(sessions);
@@ -18,9 +19,11 @@ exports.getSessions = async (req, res) => {
 };
 
 exports.getSession = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized" });
   try {
-    const session = await ChatSession.findOne({ _id: req.params.id, userId: req.user.id });
+    const session = await ChatSession.findOne({ _id: req.params.id, userId: ownerId });
+    if (!session) return res.status(404).json({ error: "Session not found" });
     res.json(session);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -41,14 +44,30 @@ function cleanAndTitleCase(str) {
 }
 
 exports.saveSession = async (req, res) => {
-  if (!req.user) return res.json({ message: "Guest mode, not saved" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json({ message: "Guest mode, not saved" });
   const { sessionId, title, chatHistory, summary, flashcards, activeFiles } = req.body;
   try {
     let session;
     if (sessionId) {
       const updateData = { chatHistory, summary, flashcards, updatedAt: Date.now() };
       if (activeFiles !== undefined) updateData.activeFiles = activeFiles;
-      session = await ChatSession.findByIdAndUpdate(sessionId, updateData, { new: true });
+      session = await ChatSession.findOneAndUpdate(
+        { _id: sessionId, userId: ownerId },
+        updateData,
+        { new: true }
+      );
+      if (!session) {
+        session = new ChatSession({
+          userId: ownerId,
+          title: title || "New Chat",
+          chatHistory,
+          summary,
+          flashcards,
+          activeFiles: activeFiles || [],
+        });
+        await session.save();
+      }
     } else {
       let sessionTitle = title;
       if (!sessionTitle) {
@@ -74,7 +93,7 @@ exports.saveSession = async (req, res) => {
       }
 
       session = new ChatSession({
-        userId: req.user.id,
+        userId: ownerId,
         title: sessionTitle,
         chatHistory,
         summary,
@@ -90,11 +109,12 @@ exports.saveSession = async (req, res) => {
 };
 
 exports.renameSession = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized" });
   const { title } = req.body;
   try {
     const session = await ChatSession.findOneAndUpdate(
-      { _id: req.params.id, userId: req.user.id },
+      { _id: req.params.id, userId: ownerId },
       { title },
       { new: true }
     );
@@ -106,9 +126,10 @@ exports.renameSession = async (req, res) => {
 };
 
 exports.deleteSession = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized" });
   try {
-    const session = await ChatSession.findOneAndDelete({ _id: req.params.id, userId: req.user.id });
+    const session = await ChatSession.findOneAndDelete({ _id: req.params.id, userId: ownerId });
     if (!session) return res.status(404).json({ error: "Session not found" });
     res.json({ message: "Session deleted" });
   } catch (err) {
@@ -117,9 +138,10 @@ exports.deleteSession = async (req, res) => {
 };
 
 exports.shareSession = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized" });
   try {
-    const session = await ChatSession.findOne({ _id: req.params.id, userId: req.user.id });
+    const session = await ChatSession.findOne({ _id: req.params.id, userId: ownerId });
     if (!session) return res.status(404).json({ error: "Session not found" });
     // Return a text representation of the chat for clipboard sharing
     const shareText = session.chatHistory
@@ -207,13 +229,17 @@ exports.askChat = async (req, res) => {
   const isCommand = typeof question === "string" && question.trim().startsWith("/");
   const ownerId = req.ownerId;
 
-  // 1. SECURITY & AUTH GUARD
-  if (mode === "test" || (isCommand && question.trim() !== "/reset" && question.trim() !== "/clear")) {
-    if (!req.user) {
-      return res.status(401).json({
-        error: "Bhai, login first to access the Assessment Engine.",
-        code: "AUTH_REQUIRED_FOR_TEST"
-      });
+  // 1. SECURITY & AUTH GUARD FOR PERSISTENT PERSONAL ANALYTICS
+  if (isCommand) {
+    const parts = question.trim().split(" ");
+    const command = parts[0].toLowerCase();
+    if (command === "/weak" || command === "/stats") {
+      if (!req.user) {
+        return res.status(401).json({
+          error: "Please log in to track and target your weak topic analytics and performance statistics.",
+          code: "AUTH_REQUIRED"
+        });
+      }
     }
   }
 
@@ -224,8 +250,12 @@ exports.askChat = async (req, res) => {
     const filename = parts.slice(1).join(" ").trim();
 
     try {
+      if (command === "/reset" || command === "/clear") {
+        return res.json({ answer: "Chat history and session context cleared.", type: "reset" });
+      }
+
       if (command === "/files") {
-        const files = await FileModel.find({ userId: req.user.id });
+        const files = await FileModel.find({ userId: ownerId });
         const fileList = files.map(f => f.name);
         return res.json({
           answer: fileList.length > 0 ? "**Your Uploaded Files:**\n" + fileList.map(n => `- ${n}`).join("\n") : "No files uploaded yet.",
@@ -240,11 +270,11 @@ exports.askChat = async (req, res) => {
         
         // Try to match an exact file, otherwise treat it as a topic
         const { containsFilter } = require("../utils/regexSafe");
-        const file = await FileModel.findOne({ userId: req.user.id, name: containsFilter(filename) });
+        const file = await FileModel.findOne({ userId: ownerId, name: containsFilter(filename) });
         const targetName = file ? file.name : filename;
         
         return res.json({
-          answer: `Context set to: **${targetName}**. Type \`/quiz\` to generate questions!`, 
+          answer: `Context set to: **${targetName}**. Type \`/quiz\` or \`/sprint\` to generate questions!`, 
           activeFile: targetName,
           type: "assessment_start"
         });
@@ -255,7 +285,7 @@ exports.askChat = async (req, res) => {
         let sourceFile = null;
         if (targetFile) {
           const { containsFilter } = require("../utils/regexSafe");
-          const file = await FileModel.findOne({ userId: req.user.id, name: containsFilter(targetFile) });
+          const file = await FileModel.findOne({ userId: ownerId, name: containsFilter(targetFile) });
           if (file) sourceFile = file.name;
         }
 
@@ -287,20 +317,82 @@ exports.askChat = async (req, res) => {
           });
         }
         
-        const flashcardsToSave = quizData.mcqs.map((q) => ({
-          userId: req.user.id,
-          topic: q.topic || "General",
-          difficulty: q.difficulty || "Medium",
-          question: q.question,
-          options: q.options,
-          correctAnswer: q.correct,
-          explanation: q.explanation || q.citation || "No explanation provided.",
-          nextReviewDate: new Date(Date.now() + 24 * 60 * 60 * 1000) // Today + 1 day
-        }));
-        await FlashcardModel.insertMany(flashcardsToSave);
+        if (req.user) {
+          const flashcardsToSave = quizData.mcqs.map((q) => ({
+            userId: req.user.id,
+            topic: q.topic || "General",
+            difficulty: q.difficulty || "Medium",
+            question: q.question,
+            options: q.options,
+            correctAnswer: q.correct,
+            explanation: q.explanation || q.citation || "No explanation provided.",
+            nextReviewDate: new Date(Date.now() + 24 * 60 * 60 * 1000) // Today + 1 day
+          }));
+          await FlashcardModel.insertMany(flashcardsToSave);
+        }
 
         return res.json({
           answer: "Here are your 10 MCQs. Good luck!",
+          flashcards: quizData.mcqs.map(q => ({ ...q, correctAnswer: q.correct })),
+          sources
+        });
+      }
+
+      if (command === "/sprint") {
+        const targetFile = filename || activeFile;
+        let sourceFile = null;
+        if (targetFile) {
+          const { containsFilter } = require("../utils/regexSafe");
+          const file = await FileModel.findOne({ userId: ownerId, name: containsFilter(targetFile) });
+          if (file) sourceFile = file.name;
+        }
+
+        const { context, sources } = await fetchPineconeContext(
+          `Key concepts from ${sourceFile || targetFile || "the notes"}`,
+          ownerId,
+          6,
+          sourceFile
+        );
+
+        const SPRINT_SYSTEM_PROMPT = MCQ_SYSTEM_PROMPT.replace("10 challenging", "5 rapid-fire");
+
+        const aiResponse = await chatModel.invoke([
+          ["system", SPRINT_SYSTEM_PROMPT],
+          ["system", `Document Context:\n${context}`],
+          ["human", `Generate 5 rapid-fire MCQs for a quick revision sprint from "${sourceFile || targetFile || "the notes"}".`],
+        ]);
+
+        let quizData;
+        try {
+          quizData = parseAIJson(aiResponse.content);
+          if (!quizData || !Array.isArray(quizData.mcqs)) {
+            throw new Error("Invalid MCQ structure returned by AI");
+          }
+        } catch (err) {
+          console.error("Sprint quiz generation failed to yield parseable JSON:", err);
+          return res.json({
+            answer: "⚠️ Sorry, I had trouble parsing the sprint format. Please run `/sprint` again.",
+            flashcards: [],
+            sources
+          });
+        }
+
+        if (req.user) {
+          const flashcardsToSave = quizData.mcqs.map((q) => ({
+            userId: req.user.id,
+            topic: q.topic || "General",
+            difficulty: q.difficulty || "Medium",
+            question: q.question,
+            options: q.options,
+            correctAnswer: q.correct,
+            explanation: q.explanation || q.citation || "No explanation provided.",
+            nextReviewDate: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          }));
+          await FlashcardModel.insertMany(flashcardsToSave);
+        }
+
+        return res.json({
+          answer: "⚡ **5-Question Rapid Sprint!** Good luck!",
           flashcards: quizData.mcqs.map(q => ({ ...q, correctAnswer: q.correct })),
           sources
         });
@@ -343,6 +435,17 @@ exports.askChat = async (req, res) => {
           flashcards: quizData.mcqs.map(q => ({ ...q, correctAnswer: q.correct })),
           sources
         });
+      }
+
+      if (command === "/stats") {
+        const weakTopics = await UserAnalytics.find({ userId: req.user.id, wrongCount: { $gt: 0 } })
+          .sort({ wrongCount: -1 });
+
+        const msg = weakTopics.length > 0
+          ? "**Your Performance Report:**\n" + weakTopics.map(t => `- **${t.topic}** — ${t.wrongCount}× missed (${t.source || 'quiz'})`).join('\n')
+          : "No stats logged yet. Complete assessments first.";
+
+        return res.json({ answer: msg, type: "stats" });
       }
 
       if (command === "/yt") {

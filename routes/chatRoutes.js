@@ -6,12 +6,12 @@ const { askLimiter } = require("../middlewares/rateLimiter");
 
 const router = express.Router();
 
-router.get("/chat/sessions", authenticate, getSessions);
-router.get("/chat/session/:id", authenticate, getSession);
-router.post("/chat/session", authenticate, saveSession);
-router.patch("/chat/session/:id/rename", authenticate, renameSession);
-router.delete("/chat/session/:id", authenticate, deleteSession);
-router.get("/chat/session/:id/share", authenticate, shareSession);
+router.get("/chat/sessions", authenticate, guestSession, getSessions);
+router.get("/chat/session/:id", authenticate, guestSession, getSession);
+router.post("/chat/session", authenticate, guestSession, saveSession);
+router.patch("/chat/session/:id/rename", authenticate, guestSession, renameSession);
+router.delete("/chat/session/:id", authenticate, guestSession, deleteSession);
+router.get("/chat/session/:id/share", authenticate, guestSession, shareSession);
 router.post("/ask", askLimiter, authenticate, guestSession, askChat);
 
 module.exports = router;

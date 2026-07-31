@@ -96,4 +96,68 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     // Restore mocked methods
     mock.restoreAll();
   });
+
+  await t.test('askChat should block guests from /weak command with 401', async () => {
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: { question: '/weak' },
+      ownerId: 'guest:uuid-1234',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 401);
+    assert.strictEqual(resJsonData.code, 'AUTH_REQUIRED');
+  });
+
+  await t.test('askChat should allow guests to run /quiz command', async () => {
+    mock.method(FileModel, 'findOne', async () => ({ name: 'notes.pdf', userId: 'guest:uuid-1234' }));
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      json: async () => ({ matches: [{ score: 0.9, metadata: { source: 'notes.pdf', text: 'Sample text.' } }] })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'invoke', async () => ({
+      content: JSON.stringify({
+        mcqs: [{ question: 'Q1?', options: ['A','B','C','D'], correct: 'A', explanation: 'exp' }]
+      })
+    }));
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: { question: '/quiz' },
+      ownerId: 'guest:uuid-1234',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.strictEqual(resJsonData.flashcards.length, 1);
+
+    mock.restoreAll();
+  });
 });

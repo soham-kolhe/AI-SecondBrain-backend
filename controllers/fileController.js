@@ -8,10 +8,11 @@ const { RecursiveCharacterTextSplitter } = require("@langchain/textsplitters");
 const { exactNameFilter } = require("../utils/regexSafe");
 
 exports.getFiles = async (req, res) => {
-  if (!req.user) return res.json([]);
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json([]);
 
   try {
-    const files = await FileModel.find({ userId: req.user.id });
+    const files = await FileModel.find({ userId: ownerId });
     res.json(files);
   } catch (err) {
     res.status(500).json({ error: err.message });
