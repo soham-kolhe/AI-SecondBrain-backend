@@ -6,7 +6,17 @@ const guestSession = require("../middlewares/guestSession");
 const { ingestLimiter } = require("../middlewares/rateLimiter");
 
 const router = express.Router();
-const upload = multer({ dest: "uploads/" });
+const upload = multer({
+  dest: "uploads/",
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'application/pdf') {
+      cb(null, true);
+    } else {
+      cb(new Error('Only PDF files are allowed'), false);
+    }
+  },
+});
 
 router.get("/files", authenticate, getFiles);
 router.post("/ingest", ingestLimiter, authenticate, guestSession, upload.single("pdf"), ingestFile);

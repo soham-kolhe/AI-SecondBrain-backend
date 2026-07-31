@@ -28,15 +28,6 @@ exports.ingestFile = async (req, res) => {
 
     console.log("📄 Extracted Text Length:", rawText.length);
 
-    console.log("Testing Azure Embeddings...");
-
-const testEmbedding = await embeddings.embedQuery("hello world");
-
-console.log(
-  "Embedding length:",
-  testEmbedding.length
-);
-
     const splitter = new RecursiveCharacterTextSplitter({
       chunkSize: 1000,
       chunkOverlap: 200,

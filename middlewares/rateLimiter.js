@@ -38,10 +38,11 @@ const cleanupStore = (store) => {
 };
 
 // Clean up memory every 15 minutes
-setInterval(() => {
+const cleanupInterval = setInterval(() => {
   cleanupStore(askRequests);
   cleanupStore(ingestRequests);
 }, rateLimitWindowMs);
+cleanupInterval.unref();
 
 exports.askLimiter = (req, res, next) => {
   const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
