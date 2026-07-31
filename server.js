@@ -11,7 +11,14 @@ const chatRoutes = require("./routes/chatRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
 
 const app = express();
-app.use(cors());
+app.use(cors({
+  origin: [
+    'http://localhost:5173',
+    'http://localhost:3000',
+    process.env.CLIENT_URL
+  ].filter(Boolean),
+  credentials: true,
+}));
 app.use(cookieParser());
 app.use(express.json());
 
@@ -24,8 +31,17 @@ app.use("/files", fileRoutes);
 app.use("/chat", chatRoutes);  
 app.use("/analytics", analyticsRoutes);
 
-app.use("/", fileRoutes); // For /ingest
-app.use("/", chatRoutes); // For /ask
-app.use("/", analyticsRoutes); // For /proactive-review, /track-performance
+// Legacy root-level paths (used by client for /ingest, /ask, /proactive-review, /track-performance)
+app.use("/", fileRoutes);
+app.use("/", chatRoutes);
+app.use("/", analyticsRoutes);
+
+// Centralized error handler
+app.use((err, req, res, next) => {
+  console.error('Unhandled error:', err);
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal server error',
+  });
+});
 
 app.listen(5000, () => console.log("🚀 Server on 5000"));
