@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { calculateSM2 } = require('../../services/srsService');
+const { calculateSM2, calculateCramMode } = require('../../services/srsService');
 
 test('SM-2 Spaced Repetition Algorithm', async (t) => {
   await t.test('should return interval of 1 day for first review (repetitions = 0) and quality >= 3', () => {
@@ -32,5 +32,28 @@ test('SM-2 Spaced Repetition Algorithm', async (t) => {
   await t.test('should enforce a minimum ease factor of 1.3', () => {
     const result = calculateSM2(2, 6, 1.3, 0); // quality 0 (blackout) on low ease factor
     assert.strictEqual(result.easeFactor, 1.3);
+  });
+});
+
+test('Session-Local Leitner Cram Mode Algorithm', async (t) => {
+  await t.test('should queue missed card for repeat after 3 questions in session', () => {
+    const result = calculateCramMode(0, false, 3);
+    assert.strictEqual(result.nextBox, 0);
+    assert.strictEqual(result.repeatAfterQuestions, 3);
+    assert.strictEqual(result.isMastered, false);
+  });
+
+  await t.test('should advance box and scale delay on correct answer', () => {
+    const result = calculateCramMode(1, true, 3);
+    assert.strictEqual(result.nextBox, 2);
+    assert.strictEqual(result.repeatAfterQuestions, 6);
+    assert.strictEqual(result.isMastered, false);
+  });
+
+  await t.test('should mark card as mastered after reaching box 3', () => {
+    const result = calculateCramMode(2, true, 3);
+    assert.strictEqual(result.nextBox, 3);
+    assert.strictEqual(result.repeatAfterQuestions, null);
+    assert.strictEqual(result.isMastered, true);
   });
 });

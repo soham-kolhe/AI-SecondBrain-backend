@@ -18,7 +18,7 @@ const upload = multer({
   },
 });
 
-router.get("/files", authenticate, getFiles);
+router.get("/files", authenticate, guestSession, getFiles);
 router.post("/ingest", ingestLimiter, authenticate, guestSession, upload.single("pdf"), ingestFile);
 router.delete("/files/:id/:name", authenticate, guestSession, deleteFile);
 router.get("/files/view/:name", authenticate, guestSession, viewFile);

@@ -1,18 +1,40 @@
+let Redis;
+try {
+  Redis = require('ioredis');
+} catch (e) {
+  Redis = null;
+}
+
+const logger = require("../utils/logger");
+
+let redisClient = null;
+if (Redis && process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL, {
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
+    });
+    redisClient.on('error', (err) => {
+      logger.error("Redis connection error in rateLimiter", { error: err.message });
+    });
+  } catch (err) {
+    redisClient = null;
+  }
+}
+
 const rateLimitWindowMs = 15 * 60 * 1000; // 15 minutes
 
-// Memory store for request logs: IP -> Array of timestamps
+// In-memory fallback store
 const askRequests = new Map();
 const ingestRequests = new Map();
 
-// Helper to check rate limit
-const checkLimit = (store, limit, ip) => {
+const checkLimitInMemory = (store, limit, ip) => {
   const now = Date.now();
   if (!store.has(ip)) {
     store.set(ip, []);
   }
 
   const timestamps = store.get(ip);
-  // Filter timestamps within the current 15 min window
   const validTimestamps = timestamps.filter(t => now - t < rateLimitWindowMs);
   
   if (validTimestamps.length >= limit) {
@@ -24,7 +46,6 @@ const checkLimit = (store, limit, ip) => {
   return true;
 };
 
-// Cleanup routine to avoid memory leak
 const cleanupStore = (store) => {
   const now = Date.now();
   for (const [ip, timestamps] of store.entries()) {
@@ -37,16 +58,33 @@ const cleanupStore = (store) => {
   }
 };
 
-// Clean up memory every 15 minutes
 const cleanupInterval = setInterval(() => {
   cleanupStore(askRequests);
   cleanupStore(ingestRequests);
 }, rateLimitWindowMs);
 cleanupInterval.unref();
 
-exports.askLimiter = (req, res, next) => {
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-  const isAllowed = checkLimit(askRequests, 100, ip); // 100 requests per 15 mins
+async function checkRateLimit(type, limit, ip) {
+  if (redisClient && redisClient.status === 'ready') {
+    try {
+      const key = `rl:${type}:${ip}`;
+      const count = await redisClient.incr(key);
+      if (count === 1) {
+        await redisClient.expire(key, 900);
+      }
+      return count <= limit;
+    } catch (e) {
+      // Fallback to memory on error
+    }
+  }
+
+  const store = type === 'ask' ? askRequests : ingestRequests;
+  return checkLimitInMemory(store, limit, ip);
+}
+
+exports.askLimiter = async (req, res, next) => {
+  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const isAllowed = await checkRateLimit('ask', 100, ip);
   if (!isAllowed) {
     return res.status(429).json({
       error: "Too many questions asked. Please try again after 15 minutes.",
@@ -56,9 +94,9 @@ exports.askLimiter = (req, res, next) => {
   next();
 };
 
-exports.ingestLimiter = (req, res, next) => {
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-  const isAllowed = checkLimit(ingestRequests, 10, ip); // 10 file uploads/ingests per 15 mins
+exports.ingestLimiter = async (req, res, next) => {
+  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const isAllowed = await checkRateLimit('ingest', 10, ip);
   if (!isAllowed) {
     return res.status(429).json({
       error: "Too many file ingest attempts. Please try again after 15 minutes.",

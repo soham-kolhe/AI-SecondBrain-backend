@@ -2,12 +2,14 @@ const FlashcardModel = require("../models/Flashcard");
 const UserAnalytics = require("../models/UserAnalytics");
 
 exports.getProactiveReview = async (req, res) => {
-  if (!req.user) return res.json([]);
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json([]);
+
   try {
     const today = new Date();
     today.setHours(23, 59, 59, 999); // Include all cards due by the end of today
     const cardsToReview = await FlashcardModel.find({
-      userId: req.user.id,
+      userId: ownerId,
       nextReviewDate: { $lte: today },
     }).limit(20);
 
@@ -19,10 +21,11 @@ exports.getProactiveReview = async (req, res) => {
 
 exports.trackPerformance = async (req, res) => {
   const { topic, isCorrect, source } = req.body;
-  if (!req.user) return res.json({ status: "guest_ignored" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json({ status: "guest_ignored" });
 
   try {
-    const query = { userId: req.user.id, topic: topic };
+    const query = { userId: ownerId, topic: topic };
     const update = isCorrect 
       ? { $inc: { wrongCount: -1 }, $set: { source: source, lastAttempted: Date.now() } }
       : { $inc: { wrongCount: 1 }, $set: { source: source, lastAttempted: Date.now() } };
@@ -41,10 +44,11 @@ exports.trackPerformance = async (req, res) => {
 };
 
 exports.getWeakTopics = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized", code: "AUTH_REQUIRED" });
 
   try {
-    const weakTopics = await UserAnalytics.find({ userId: req.user.id, wrongCount: { $gt: 0 } })
+    const weakTopics = await UserAnalytics.find({ userId: ownerId, wrongCount: { $gt: 0 } })
       .sort({ wrongCount: -1 })
       .limit(5);
     res.json(weakTopics);
@@ -54,13 +58,14 @@ exports.getWeakTopics = async (req, res) => {
 };
 
 exports.getReminders = async (req, res) => {
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.json([]);
 
   try {
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     // Find topics where wrongCount > 0 and (either it's been > 2 days since attempted OR wrongCount is critically high > 2)
     const reminders = await UserAnalytics.find({
-        userId: req.user.id,
+        userId: ownerId,
         $or: [
             { wrongCount: { $gt: 2 } },
             { wrongCount: { $gt: 0 }, lastAttempted: { $lt: twoDaysAgo } }
@@ -76,16 +81,31 @@ exports.getReminders = async (req, res) => {
 };
 
 exports.trackFlashcardPerformance = async (req, res) => {
-  const { flashcardId, isCorrect } = req.body;
-  if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+  const { flashcardId, isCorrect, mode } = req.body;
+  const ownerId = req.ownerId || (req.user ? req.user.id : null);
+  if (!ownerId) return res.status(401).json({ error: "Unauthorized", code: "AUTH_REQUIRED" });
 
   try {
-    const card = await FlashcardModel.findOne({ _id: flashcardId, userId: req.user.id });
+    const card = await FlashcardModel.findOne({ _id: flashcardId, userId: ownerId });
     if (!card) {
       return res.status(404).json({ error: "Flashcard not found" });
     }
 
-    const { calculateSM2 } = require("../services/srsService");
+    const { calculateSM2, calculateCramMode } = require("../services/srsService");
+
+    if (mode === "cram") {
+      const cramResult = calculateCramMode(card.box || 0, isCorrect, 3);
+      card.box = cramResult.nextBox;
+      await card.save();
+      return res.json({
+        status: "updated",
+        mode: "cram",
+        box: card.box,
+        repeatAfterQuestions: cramResult.repeatAfterQuestions,
+        isMastered: cramResult.isMastered
+      });
+    }
+
     const quality = isCorrect ? 4 : 1; // Map binary Correct -> 4, Incorrect -> 1
 
     const updates = calculateSM2(
@@ -104,6 +124,7 @@ exports.trackFlashcardPerformance = async (req, res) => {
 
     res.json({
       status: "updated",
+      mode: "sm2",
       nextReviewDate: card.nextReviewDate,
       interval: card.interval,
       repetitions: card.repetitions,

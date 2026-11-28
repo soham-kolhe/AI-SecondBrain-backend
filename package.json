@@ -17,6 +17,8 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.1.6",
     "multer": "^2.0.2",
-    "pdfjs-dist": "^3.11.174"
+    "pdfjs-dist": "^3.11.174",
+    "winston": "^3.11.0",
+    "ioredis": "^5.3.2"
   }
 }
