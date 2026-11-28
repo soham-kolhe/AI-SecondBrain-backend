@@ -1,3 +1,5 @@
+const logger = require("../utils/logger");
+
 /**
  * YouTube Search Service
  * Searches YouTube for educational concept videos and returns titles and URLs.
@@ -42,7 +44,7 @@ async function searchYouTube(query) {
     }
     throw new Error("Could not parse ytInitialData from YouTube HTML");
   } catch (err) {
-    console.error("YouTube scraper failed, using fallback:", err.message);
+    logger.error("YouTube scraper failed, using fallback", { error: err.message, query });
     // Safe fallback if YouTube blocks the server IP
     return [
       {

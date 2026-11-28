@@ -7,7 +7,7 @@ const User = require('../models/User');
 // --- Rate limiting for auth routes ---
 const rateLimit = new Map();
 const AUTH_WINDOW = 15 * 60 * 1000; // 15 minutes
-const AUTH_MAX = 20; // max 20 auth attempts per 15 min
+const AUTH_MAX = 100; // max 100 auth attempts per 15 min
 
 const authLimiter = (req, res, next) => {
     const ip = req.ip;
@@ -52,9 +52,17 @@ router.post('/signup', authLimiter, async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, 10);
         const user = new User({ name, email, password: hashedPassword });
         await user.save();
-        res.status(201).json({ message: "User created!" });
+        const token = jwt.sign({ id: user._id.toString() }, process.env.JWT_SECRET, { expiresIn: '7d' });
+        res.status(201).json({
+            message: "User created!",
+            token,
+            user: { name: user.name, email: user.email, id: user._id }
+        });
     } catch (err) {
-        res.status(400).json({ error: "Email already exists!" });
+        if (err.code === 11000) {
+            return res.status(400).json({ error: "Email already exists! Please log in." });
+        }
+        res.status(400).json({ error: err.message || "Registration failed." });
     }
 });
 

@@ -52,8 +52,11 @@ test('Chat Router & RAG Controller Integration', async (t) => {
 
     // 4. Mock LangChain / Azure AI services
     mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'stream', async function* () {
+      yield { content: 'Based on the context, standard deviation measures dispersion.' };
+    });
     mock.method(chatModel, 'invoke', async () => ({
-      content: 'Based on the context, standard deviation measures dispersion.'
+      content: 'standard deviation'
     }));
 
     // 5. Import chat routes
@@ -64,7 +67,7 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
 
     let resStatus = 200;
-    let resJsonData = null;
+    let writtenChunks = '';
 
     const req = {
       body: {
@@ -77,12 +80,24 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     };
 
     const res = {
+      headersSent: false,
+      setHeader() { return this; },
+      flushHeaders() { return this; },
       status(code) {
         resStatus = code;
         return this;
       },
       json(data) {
-        resJsonData = data;
+        writtenChunks = JSON.stringify(data);
+        return this;
+      },
+      write(chunk) {
+        this.headersSent = true;
+        writtenChunks += chunk;
+        return true;
+      },
+      end() {
+        this.headersSent = true;
         return this;
       }
     };
@@ -91,7 +106,7 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     await askHandler(req, res);
 
     assert.strictEqual(resStatus, 200);
-    assert.ok(resJsonData.answer.includes('standard deviation measures dispersion'));
+    assert.ok(writtenChunks.includes('standard deviation measures dispersion'));
     
     // Restore mocked methods
     mock.restoreAll();
@@ -129,8 +144,8 @@ test('Chat Router & RAG Controller Integration', async (t) => {
       json: async () => ({ matches: [{ score: 0.9, metadata: { source: 'notes.pdf', text: 'Sample text.' } }] })
     }));
     mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
-    mock.method(chatModel, 'invoke', async () => ({
-      content: JSON.stringify({
+    mock.method(chatModel, 'withStructuredOutput', () => ({
+      invoke: async () => ({
         mcqs: [{ question: 'Q1?', options: ['A','B','C','D'], correct: 'A', explanation: 'exp' }]
       })
     }));
@@ -157,6 +172,257 @@ test('Chat Router & RAG Controller Integration', async (t) => {
 
     assert.strictEqual(resStatus, 200);
     assert.strictEqual(resJsonData.flashcards.length, 1);
+
+    mock.restoreAll();
+  });
+
+  await t.test('askChat should allow guests to run /sprint with minutes argument', async () => {
+    mock.method(FileModel, 'find', async () => [{ name: 'notes.pdf' }, { name: 'ch2.pdf' }]);
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      ok: true,
+      json: async () => ({ matches: [{ score: 0.9, metadata: { source: 'notes.pdf', text: 'Sample text.' } }] })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'withStructuredOutput', () => ({
+      invoke: async () => ({
+        mcqs: Array.from({ length: 8 }).map((_, i) => ({ question: `Q${i+1}?`, options: ['A','B','C','D'], correct: 'A', explanation: 'exp' }))
+      })
+    }));
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: { question: '/sprint 15' },
+      ownerId: 'guest:uuid-1234',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.ok(resJsonData.answer.includes('15-Minute Timed Sprint'));
+    assert.strictEqual(resJsonData.flashcards.length, 8);
+
+    mock.restoreAll();
+  });
+
+  await t.test('exportAnkiFlashcards should return tab-separated .txt file format', async () => {
+    mock.method(ChatSession, 'findOne', async () => ({
+      _id: 'session123',
+      userId: 'user123',
+      flashcards: [
+        { question: 'What is A?', correctAnswer: 'Answer A', topic: 'Topic A' },
+        { question: 'What is B?', correctAnswer: 'Answer B', topic: 'Topic B' }
+      ]
+    }));
+
+    const { exportAnkiFlashcards } = require('../../controllers/chatController');
+
+    let headers = {};
+    let sentBody = '';
+
+    const req = {
+      params: { sessionId: 'session123' },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      setHeader(k, v) { headers[k] = v; return this; },
+      send(body) { sentBody = body; return this; }
+    };
+
+    await exportAnkiFlashcards(req, res);
+
+    assert.strictEqual(headers['Content-Type'], 'text/plain; charset=utf-8');
+    assert.ok(headers['Content-Disposition'].includes('study-deck.txt'));
+    assert.ok(sentBody.includes('What is A?\tAnswer A\tTopic A'));
+    assert.ok(sentBody.includes('What is B?\tAnswer B\tTopic B'));
+
+    mock.restoreAll();
+  });
+
+  await t.test('askChat should query across multiple activeFiles when activeFiles array has >1 files', async () => {
+    mock.method(FileModel, 'findOne', async (query) => {
+      if (query.name && query.name.toString().includes('doc1')) return { name: 'doc1.pdf' };
+      if (query.name && query.name.toString().includes('doc2')) return { name: 'doc2.pdf' };
+      return null;
+    });
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      ok: true,
+      json: async () => ({ matches: [{ score: 0.9, metadata: { source: 'doc1.pdf', text: 'Content from doc.' } }] })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'stream', async function* () {
+      yield { content: 'Comparing doc1 and doc2...' };
+    });
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let writtenData = '';
+
+    const req = {
+      body: {
+        question: 'How do doc1 and doc2 differ?',
+        activeFiles: ['doc1.pdf', 'doc2.pdf'],
+        mode: 'study'
+      },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      headersSent: false,
+      setHeader() { return this; },
+      flushHeaders() { return this; },
+      status(code) { resStatus = code; return this; },
+      write(chunk) { this.headersSent = true; writtenData += chunk; return true; },
+      end() { this.headersSent = true; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.ok(writtenData.includes('Comparing doc1 and doc2'));
+
+    mock.restoreAll();
+  });
+
+  await t.test('shareFlashcardDeck should return clean cards and shareText without SM-2 progress', async () => {
+    mock.method(ChatSession, 'findOne', async () => ({
+      _id: 'session123',
+      userId: 'user123',
+      title: 'Physics 101',
+      flashcards: [
+        { question: 'What is force?', correctAnswer: 'F = ma', explanation: 'Newton 2nd Law', topic: 'Physics', repetitions: 5, interval: 12, easeFactor: 2.5 }
+      ]
+    }));
+
+    const { shareFlashcardDeck } = require('../../controllers/chatController');
+
+    let resStatus = 200;
+    let resJson = null;
+
+    const req = {
+      params: { sessionId: 'session123' },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJson = data; return this; }
+    };
+
+    await shareFlashcardDeck(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.strictEqual(resJson.title, 'Physics 101 - Flashcard Deck');
+    assert.strictEqual(resJson.flashcards.length, 1);
+    assert.strictEqual(resJson.flashcards[0].repetitions, undefined); // SM-2 progress stripped
+    assert.ok(resJson.shareText.includes('What is force?'));
+
+    mock.restoreAll();
+  });
+
+  await t.test('askChat should allow running /paper command to generate sample exam paper', async () => {
+    mock.method(FileModel, 'findOne', async () => ({ name: 'physics.pdf', userId: 'user123' }));
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      json: async () => ({
+        matches: [
+          { score: 0.9, metadata: { text: 'Newton laws of motion and conservation of momentum', source: 'physics.pdf' } }
+        ]
+      })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'invoke', async () => ({
+      content: '# 🏛️ MODEL QUESTION PAPER\n**Subject:** physics.pdf\n**Time:** 45 Mins | **Max Marks:** 25 Marks\n\n<details><summary><b>🔑 View Complete Model Answer Key</b></summary>\nAns: F = ma\n</details>'
+    }));
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJson = null;
+
+    const req = {
+      body: { question: '/paper unit', activeFile: 'physics.pdf', mode: 'test' },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJson = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.strictEqual(resJson.type, 'sample_paper');
+    assert.ok(resJson.answer.includes('MODEL QUESTION PAPER'));
+    assert.ok(resJson.answer.includes('View Complete Model Answer Key'));
+    assert.strictEqual(resJson.paperMeta.totalMarks, '25 Marks');
+
+    mock.restoreAll();
+  });
+
+  await t.test('askChat should allow running /viva command to start oral viva voce examination', async () => {
+    mock.method(FileModel, 'findOne', async () => ({ name: 'chemistry.pdf', userId: 'user123' }));
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      json: async () => ({
+        matches: [
+          { score: 0.9, metadata: { text: 'Chemical equilibrium and Le Chatelier principle', source: 'chemistry.pdf' } }
+        ]
+      })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'invoke', async () => ({
+      content: '🎙️ **Viva Voce Examination**\n**Examiner Question:**\n> "How does pressure change affect exothermic equilibrium?"\n\n**Evaluation Criteria:** [5 Marks]'
+    }));
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJson = null;
+
+    const req = {
+      body: { question: '/viva Equilibrium', activeFile: 'chemistry.pdf', mode: 'test' },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJson = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.strictEqual(resJson.type, 'viva_question');
+    assert.ok(resJson.answer.includes('Viva Voce Examination'));
+    assert.ok(resJson.answer.includes('exothermic equilibrium'));
 
     mock.restoreAll();
   });

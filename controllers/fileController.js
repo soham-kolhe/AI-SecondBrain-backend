@@ -6,6 +6,7 @@ const { chatModel, embeddings } = require("../services/aiService");
 const { Pinecone } = require("@pinecone-database/pinecone");
 const { RecursiveCharacterTextSplitter } = require("@langchain/textsplitters");
 const { exactNameFilter } = require("../utils/regexSafe");
+const logger = require("../utils/logger");
 
 exports.getFiles = async (req, res) => {
   const ownerId = req.ownerId || (req.user ? req.user.id : null);
@@ -26,8 +27,6 @@ exports.ingestFile = async (req, res) => {
     if (!rawText || rawText.trim() === "") {
       throw new Error("PDF text is completely empty! Font might be unreadable.");
     }
-
-    console.log("📄 Extracted Text Length:", rawText.length);
 
     const splitter = new RecursiveCharacterTextSplitter({
       chunkSize: 1000,
@@ -58,7 +57,7 @@ exports.ingestFile = async (req, res) => {
       body: JSON.stringify({ vectors: records, namespace: "student-notes" }),
     });
 
-    console.log("📝 Generating Summary & Flashcards...");
+    logger.info("Generating Summary & Flashcards...", { ownerId, route: "/ingest" });
 
     const aiAnalysis = await chatModel.invoke([
       [
@@ -99,7 +98,7 @@ You MUST return ONLY a valid JSON object in this exact structure. Do not include
         content.substring(content.indexOf("{"), content.lastIndexOf("}") + 1),
       );
     } catch (e) {
-      console.error("JSON Parsing failed. Fallback triggered.", e);
+      logger.error("JSON Parsing failed. Fallback triggered.", { error: e.message, ownerId, route: "/ingest" });
       analysisData = {
         summary: ["Failed to generate summary properly."],
         flashcards: [], 
@@ -125,11 +124,11 @@ You MUST return ONLY a valid JSON object in this exact structure. Do not include
         ]);
         searchTerm = queryGen.content.trim().replace(/["']/g, "");
       }
-      console.log(`🔍 Upload Ingest YouTube Search Query: "${searchTerm}"`);
+      logger.info(`Upload Ingest YouTube Search Query: "${searchTerm}"`, { searchTerm, ownerId, route: "/ingest" });
       const { searchYouTube } = require("../services/youtubeService");
       ytVideos = await searchYouTube(searchTerm);
     } catch (e) {
-      console.error("Failed to fetch YT recommendations during ingest", e);
+      logger.error("Failed to fetch YT recommendations during ingest", { error: e.message, ownerId, route: "/ingest" });
     }
 
     res.json({
@@ -140,7 +139,7 @@ You MUST return ONLY a valid JSON object in this exact structure. Do not include
       ytVideos
     });
   } catch (err) {
-    console.error("🔥 ASLI ERROR:", err);
+    logger.error("File ingestion error", { error: err.message, ownerId: req.ownerId, route: "/ingest" });
     res.status(500).json({ error: err.message });
   }
 };
@@ -184,15 +183,14 @@ exports.viewFile = async (req, res) => {
   try {
     const { name } = req.params;
     const decodedName = decodeURIComponent(name).trim();
-    console.log("PDF Viewer requested name (raw):", name);
-    console.log("PDF Viewer requested name (decoded):", decodedName);
+    logger.info("PDF Viewer requested file", { rawName: name, decodedName, ownerId: req.ownerId, route: "/files/view/:name" });
 
     const file = await FileModel.findOne({ 
       name: exactNameFilter(decodedName),
       userId: req.ownerId
     });
     
-    console.log("Found file in DB:", file);
+    logger.info("Found file in DB", { fileName: file ? file.name : null, ownerId: req.ownerId, route: "/files/view/:name" });
     
     if (!file || !file.filePath) {
       return res.status(404).json({ error: "File not found or unauthorized" });
@@ -220,8 +218,7 @@ exports.getFileText = async (req, res) => {
   try {
     const { name } = req.params;
     const decodedName = decodeURIComponent(name).trim();
-    console.log("PDF text requested name (raw):", name);
-    console.log("PDF text requested name (decoded):", decodedName);
+    logger.info("PDF text requested file", { rawName: name, decodedName, ownerId: req.ownerId, route: "/files/text/:name" });
 
     const file = await FileModel.findOne({ 
       name: exactNameFilter(decodedName),
@@ -240,7 +237,7 @@ exports.getFileText = async (req, res) => {
     const pages = await extractTextPages(absolutePath);
     res.json({ name: decodedName, pages });
   } catch (err) {
-    console.error("Error extracting text pages:", err);
+    logger.error("Error extracting text pages", { error: err.message, ownerId: req.ownerId, route: "/files/text/:name" });
     res.status(500).json({ error: err.message });
   }
 };
@@ -280,41 +277,35 @@ exports.getFileAiNotes = async (req, res) => {
 
     const combinedText = pages.map((p, idx) => `Page ${idx + 1}:\n${p.substring(0, 2000)}`).join("\n\n").substring(0, 15000);
 
-    const aiNotesResponse = await chatModel.invoke([
-      [
-        "system",
-        `You are a teaching assistant reading student notes. Extract 6-10 key academic concepts, definitions, or rules from the notes.
-For each extracted concept, you MUST:
-1. Provide the exact term or short phrase (1-4 words) as it appears in the notes (so we can highlight it in the text case-insensitively).
-2. Write a simplified, clear margin note (1-2 sentences) explaining it, suggesting an analogy, or giving a quick tip.
-3. Identify which pages (1-indexed) this concept is most relevant to (a list of page numbers).
+    const { z } = require("zod");
+    const notesSchema = z.object({
+      notes: z.array(
+        z.object({
+          concept: z.string(),
+          explanation: z.string(),
+          pages: z.array(z.number()),
+        })
+      ),
+    });
 
-You MUST return ONLY a valid JSON object in this exact format. Do not wrap in markdown code fences.
-{
-  "notes": [
-    {
-      "concept": "exact phrase from text",
-      "explanation": "simple margin explanation...",
-      "pages": [1, 2]
-    }
-  ]
-}`
-      ],
-      ["human", `Document Text:\n${combinedText}`]
-    ]);
+    const structuredNotesModel = chatModel.withStructuredOutput(notesSchema);
 
     let notes = [];
     try {
-      let content = aiNotesResponse.content;
-      if (content.includes("```json")) {
-        content = content.replace(/```json/g, "").replace(/```/g, "").trim();
-      } else if (content.includes("```")) {
-        content = content.replace(/```/g, "").trim();
-      }
-      const data = JSON.parse(content.substring(content.indexOf("{"), content.lastIndexOf("}") + 1));
+      const data = await structuredNotesModel.invoke([
+        [
+          "system",
+          `You are a teaching assistant reading student notes. Extract 6-10 key academic concepts, definitions, or rules from the notes.
+For each extracted concept, you MUST:
+1. Provide the exact term or short phrase (1-4 words) as it appears in the notes (so we can highlight it in the text case-insensitively).
+2. Write a simplified, clear margin note (1-2 sentences) explaining it, suggesting an analogy, or giving a quick tip.
+3. Identify which pages (1-indexed) this concept is most relevant to (a list of page numbers).`
+        ],
+        ["human", `Document Text:\n${combinedText}`]
+      ]);
       notes = data.notes || [];
     } catch (e) {
-      console.error("AI notes JSON parsing failed:", e);
+      notes = [];
     }
 
     file.aiNotes = notes;
@@ -322,7 +313,6 @@ You MUST return ONLY a valid JSON object in this exact format. Do not wrap in ma
 
     res.json({ notes });
   } catch (err) {
-    console.error("Error generating AI margin notes:", err);
     res.status(500).json({ error: err.message });
   }
 };
