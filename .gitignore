@@ -13,8 +13,8 @@ dist
 dist-ssr
 *.local
 
-uploads/*
-!uploads/.gitkeep
+/uploads/*
+!/uploads/.gitkeep
 
 # Editor directories and files
 .vscode/*
