@@ -82,8 +82,17 @@ async function checkRateLimit(type, limit, ip) {
   return checkLimitInMemory(store, limit, ip);
 }
 
+function getClientIp(req) {
+  // Rely directly on Express trust proxy (req.ip).
+  // Express traverses X-Forwarded-For from right to left based on TRUST_PROXY_HOPS,
+  // preventing client spoofing of injected leftmost entries.
+  return req.ip || req.socket?.remoteAddress || '127.0.0.1';
+}
+
+exports.getClientIp = getClientIp;
+
 exports.askLimiter = async (req, res, next) => {
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const ip = getClientIp(req);
   const isAllowed = await checkRateLimit('ask', 100, ip);
   if (!isAllowed) {
     return res.status(429).json({
@@ -95,7 +104,7 @@ exports.askLimiter = async (req, res, next) => {
 };
 
 exports.ingestLimiter = async (req, res, next) => {
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const ip = getClientIp(req);
   const isAllowed = await checkRateLimit('ingest', 10, ip);
   if (!isAllowed) {
     return res.status(429).json({

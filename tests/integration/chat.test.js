@@ -19,10 +19,36 @@ const { mock } = require('node:test');
 const ChatSession = require('../../models/ChatSession');
 const FileModel = require('../../models/File');
 const FlashcardModel = require('../../models/Flashcard');
-const { chatModel, embeddings } = require('../../services/aiService');
+const { chatModel, paperChatModel, embeddings } = require('../../services/aiService');
 const { Pinecone } = require('@pinecone-database/pinecone');
 
 test('Chat Router & RAG Controller Integration', async (t) => {
+  await t.test('askChat should reject questions longer than 1000 characters with 400', async () => {
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const longQuestion = 'a'.repeat(1001);
+    const req = {
+      body: { question: longQuestion },
+      ownerId: 'user123',
+      user: { id: 'user123' }
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 400);
+    assert.strictEqual(resJsonData.code, 'QUESTION_TOO_LONG');
+  });
+
   await t.test('askChat should return RAG answer and source references', async () => {
     // 1. Mock Database calls
     mock.method(ChatSession, 'findOne', async () => ({
@@ -223,7 +249,32 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     mock.restoreAll();
   });
 
-  await t.test('askChat should allow guests to run /sprint with minutes argument', async () => {
+  await t.test('askChat should block guests from running expensive /sprint command with 401', async () => {
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: { question: '/sprint 15' },
+      ownerId: 'guest:uuid-1234',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 401);
+    assert.strictEqual(resJsonData.code, 'AUTH_REQUIRED');
+  });
+
+  await t.test('askChat should allow authenticated users to run /sprint with minutes argument', async () => {
     mock.method(FileModel, 'find', async () => [{ name: 'notes.pdf' }, { name: 'ch2.pdf' }]);
     mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
     mock.method(global, 'fetch', async () => ({
@@ -237,6 +288,17 @@ test('Chat Router & RAG Controller Integration', async (t) => {
       })
     }));
 
+    const DailyUsage = require('../../models/DailyUsage');
+    const UserAnalytics = require('../../models/UserAnalytics');
+    mock.method(DailyUsage, 'findOne', async () => null);
+    mock.method(DailyUsage, 'findOneAndUpdate', async () => ({ quizCount: 1 }));
+    mock.method(UserAnalytics, 'find', () => ({
+      sort: () => ({
+        limit: async () => []
+      })
+    }));
+    mock.method(FlashcardModel, 'insertMany', async (cards) => cards.map((c, i) => ({ ...c, _id: `sprint_card_${i}` })));
+
     const chatRouter = require('../../routes/chatRoutes');
     const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
     const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
@@ -246,8 +308,8 @@ test('Chat Router & RAG Controller Integration', async (t) => {
 
     const req = {
       body: { question: '/sprint 15' },
-      ownerId: 'guest:uuid-1234',
-      user: null
+      ownerId: 'user-auth-123',
+      user: { id: 'user-auth-123' }
     };
 
     const res = {
@@ -398,9 +460,13 @@ test('Chat Router & RAG Controller Integration', async (t) => {
       })
     }));
     mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
-    mock.method(chatModel, 'invoke', async () => ({
+    const paperResponse = {
       content: '# 🏛️ MODEL QUESTION PAPER\n**Subject:** physics.pdf\n**Time:** 45 Mins | **Max Marks:** 25 Marks\n\n<details><summary><b>🔑 View Complete Model Answer Key</b></summary>\nAns: F = ma\n</details>'
-    }));
+    };
+    mock.method(chatModel, 'invoke', async () => paperResponse);
+    if (paperChatModel) {
+      mock.method(paperChatModel, 'invoke', async () => paperResponse);
+    }
 
     const chatRouter = require('../../routes/chatRoutes');
     const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
@@ -472,5 +538,55 @@ test('Chat Router & RAG Controller Integration', async (t) => {
     assert.ok(resJson.answer.includes('exothermic equilibrium'));
 
     mock.restoreAll();
+  });
+
+  await t.test('askChat should block guests from running /paper command with 401 AUTH_REQUIRED', async () => {
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJson = null;
+
+    const req = {
+      body: { question: '/paper unit', activeFile: 'physics.pdf', mode: 'test' },
+      ownerId: 'guest:uuid-567',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJson = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 401);
+    assert.strictEqual(resJson.code, 'AUTH_REQUIRED');
+  });
+
+  await t.test('askChat should block guests from running /viva command with 401 AUTH_REQUIRED', async () => {
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJson = null;
+
+    const req = {
+      body: { question: '/viva Equilibrium', activeFile: 'chemistry.pdf', mode: 'test' },
+      ownerId: 'guest:uuid-567',
+      user: null
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJson = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 401);
+    assert.strictEqual(resJson.code, 'AUTH_REQUIRED');
   });
 });

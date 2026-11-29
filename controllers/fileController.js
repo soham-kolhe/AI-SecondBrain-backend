@@ -21,6 +21,41 @@ exports.getFiles = async (req, res) => {
 };
 
 exports.ingestFile = async (req, res) => {
+  // 1. Block guests from expensive PDF ingestion
+  if (!req.user) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
+    }
+    return res.status(401).json({
+      error: "PDF upload and ingestion is only available for registered users. Please log in or sign up.",
+      code: "AUTH_REQUIRED"
+    });
+  }
+
+  // 2. Check Global LLM Cap & Daily Ingest Quota
+  const { checkAndIncrementGlobalLlmCap, checkAndIncrementQuota } = require("../services/quotaService");
+  const globalCap = await checkAndIncrementGlobalLlmCap();
+  if (!globalCap.allowed) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
+    }
+    return res.status(globalCap.status || 429).json({
+      error: globalCap.message,
+      code: globalCap.code || "GLOBAL_QUOTA_EXCEEDED"
+    });
+  }
+
+  const quota = await checkAndIncrementQuota(req.ownerId, "ingest", true);
+  if (!quota.allowed) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
+    }
+    return res.status(quota.status || 429).json({
+      error: quota.message,
+      code: "DAILY_QUOTA_EXCEEDED"
+    });
+  }
+
   try {
     const rawText = await extractText(req.file.path);
 
@@ -139,8 +174,12 @@ You MUST return ONLY a valid JSON object in this exact structure. Do not include
       ytVideos
     });
   } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch (e) {}
+    }
     logger.error("File ingestion error", { error: err.message, ownerId: req.ownerId, route: "/ingest" });
-    res.status(500).json({ error: err.message });
+    const statusCode = err.code === "PAGE_LIMIT_EXCEEDED" ? 400 : 500;
+    res.status(statusCode).json({ error: err.message, code: err.code || "INGEST_FAILED" });
   }
 };
 
@@ -272,6 +311,31 @@ exports.getFileAiNotes = async (req, res) => {
     // If already generated, return cached notes
     if (file.aiNotes && file.aiNotes.length > 0) {
       return res.json({ notes: file.aiNotes });
+    }
+
+    // Generating new AI notes requires auth & quota
+    if (!req.user) {
+      return res.status(401).json({
+        error: "AI notes generation is only available for registered users. Please log in or sign up.",
+        code: "AUTH_REQUIRED"
+      });
+    }
+
+    const { checkAndIncrementGlobalLlmCap, checkAndIncrementQuota } = require("../services/quotaService");
+    const globalCap = await checkAndIncrementGlobalLlmCap();
+    if (!globalCap.allowed) {
+      return res.status(globalCap.status || 429).json({
+        error: globalCap.message,
+        code: globalCap.code || "GLOBAL_QUOTA_EXCEEDED"
+      });
+    }
+
+    const quota = await checkAndIncrementQuota(req.ownerId, "chat", true);
+    if (!quota.allowed) {
+      return res.status(quota.status || 429).json({
+        error: quota.message,
+        code: "DAILY_QUOTA_EXCEEDED"
+      });
     }
 
     if (!file.filePath) {

@@ -3,6 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getClientIp } = require('../middlewares/rateLimiter');
 
 // --- Rate limiting for auth routes ---
 const rateLimit = new Map();
@@ -10,7 +11,7 @@ const AUTH_WINDOW = 15 * 60 * 1000; // 15 minutes
 const AUTH_MAX = 100; // max 100 auth attempts per 15 min
 
 const authLimiter = (req, res, next) => {
-    const ip = req.ip;
+    const ip = getClientIp(req);
     const now = Date.now();
     const timestamps = rateLimit.get(ip) || [];
     const valid = timestamps.filter(t => now - t < AUTH_WINDOW);
@@ -36,7 +37,18 @@ cleanupInterval.unref();
 // 📝 SIGNUP — with input validation
 router.post('/signup', authLimiter, async (req, res) => {
     try {
-        const { name, email, password } = req.body;
+        const { name, email, password, inviteCode } = req.body;
+
+        // Check optional registration invite code
+        const requiredInvite = process.env.REGISTRATION_INVITE_CODE && process.env.REGISTRATION_INVITE_CODE.trim();
+        if (requiredInvite) {
+            if (!inviteCode || inviteCode.trim() !== requiredInvite) {
+                return res.status(403).json({
+                    error: "A valid registration invite code is required to sign up.",
+                    code: "INVITE_CODE_REQUIRED"
+                });
+            }
+        }
 
         // Input validation
         if (!name || !email || !password) {

@@ -12,8 +12,9 @@ const analyticsRoutes = require("./routes/analyticsRoutes");
 
 const app = express();
 
-// Trust proxy for reverse proxies / PaaS (Azure, Render, Heroku)
-app.set("trust proxy", 1);
+// Trust proxy for reverse proxies / PaaS (2 hops for Vercel Edge rewrite + Azure App Service/Heroku)
+const trustProxyHops = process.env.TRUST_PROXY_HOPS ? parseInt(process.env.TRUST_PROXY_HOPS, 10) : 2;
+app.set("trust proxy", trustProxyHops);
 
 const allowedOrigins = [
   'http://localhost:5173',

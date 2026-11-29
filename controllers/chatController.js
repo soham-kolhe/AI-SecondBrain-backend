@@ -252,6 +252,18 @@ exports.askChat = async (req, res) => {
   const isCommand = typeof question === "string" && question.trim().startsWith("/");
   const ownerId = req.ownerId;
 
+  // 0. CAP QUESTION LENGTH
+  const maxQuestionLen = parseInt(process.env.MAX_QUESTION_LENGTH || "1000", 10);
+  if (typeof question !== "string" || !question.trim()) {
+    return res.status(400).json({ error: "Question cannot be empty." });
+  }
+  if (question.length > maxQuestionLen) {
+    return res.status(400).json({
+      error: `Question exceeds maximum allowed length of ${maxQuestionLen} characters (length: ${question.length}).`,
+      code: "QUESTION_TOO_LONG"
+    });
+  }
+
   // 1. COMMAND DISPATCHER (Single Registry Pattern)
   if (isCommand) {
     const parts = question.trim().split(" ");
@@ -268,6 +280,45 @@ exports.askChat = async (req, res) => {
         error: `Please log in to use ${cmdSpec.name}.`,
         code: "AUTH_REQUIRED"
       });
+    }
+
+    // Quota and Global LLM Cap protection for command execution
+    const llmCommands = {
+      "/quiz": "quiz",
+      "/10": "quiz",
+      "/sprint": "quiz",
+      "/weak": "quiz",
+      "/summary": "chat",
+      "/explain": "chat",
+      "/paper": "chat",
+      "/mock": "chat",
+      "/exam": "chat",
+      "/sample": "chat",
+      "/viva": "chat",
+      "/oral": "chat",
+      "/interview": "chat",
+    };
+
+    const quotaCategory = llmCommands[commandName];
+    if (quotaCategory) {
+      const { checkAndIncrementGlobalLlmCap, checkAndIncrementQuota } = require("../services/quotaService");
+      const globalCap = await checkAndIncrementGlobalLlmCap();
+      if (!globalCap.allowed) {
+        return res.status(globalCap.status || 429).json({
+          error: globalCap.message,
+          code: globalCap.code || "GLOBAL_QUOTA_EXCEEDED"
+        });
+      }
+
+      if (quotaCategory === "chat" || commandName === "/weak") {
+        const quota = await checkAndIncrementQuota(ownerId, quotaCategory, !!req.user);
+        if (!quota.allowed) {
+          return res.status(quota.status || 429).json({
+            error: quota.message,
+            code: quota.status === 401 ? "AUTH_REQUIRED" : "DAILY_QUOTA_EXCEEDED"
+          });
+        }
+      }
     }
 
     try {
@@ -287,6 +338,26 @@ exports.askChat = async (req, res) => {
   }
 
   // 2. STANDARD RAG CHAT (Server-Sent Events Streaming)
+  const { checkAndIncrementGlobalLlmCap, checkAndIncrementQuota } = require("../services/quotaService");
+
+  // Check global LLM cap
+  const globalCap = await checkAndIncrementGlobalLlmCap();
+  if (!globalCap.allowed) {
+    return res.status(globalCap.status || 429).json({
+      error: globalCap.message,
+      code: globalCap.code || "GLOBAL_QUOTA_EXCEEDED"
+    });
+  }
+
+  // Check daily chat quota
+  const quota = await checkAndIncrementQuota(ownerId, "chat", !!req.user);
+  if (!quota.allowed) {
+    return res.status(quota.status || 429).json({
+      error: quota.message,
+      code: quota.status === 401 ? "AUTH_REQUIRED" : "DAILY_QUOTA_EXCEEDED"
+    });
+  }
+
   try {
     const { containsFilter } = require("../utils/regexSafe");
 

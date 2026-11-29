@@ -9,6 +9,13 @@ async function extractText(filePath) {
     disableStream: true,
   });
   const pdf = await loadingTask.promise;
+  const maxPages = parseInt(process.env.MAX_PDF_PAGES || "50", 10);
+  if (pdf.numPages > maxPages) {
+    const err = new Error(`PDF exceeds maximum allowed page count of ${maxPages} pages (detected: ${pdf.numPages} pages).`);
+    err.code = "PAGE_LIMIT_EXCEEDED";
+    err.numPages = pdf.numPages;
+    throw err;
+  }
   let text = "";
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);

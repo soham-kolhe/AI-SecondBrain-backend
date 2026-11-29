@@ -101,4 +101,77 @@ test('Auth Routes Logic Integration', async (t) => {
 
     mock.restoreAll();
   });
+
+  await t.test('Signup should reject with 403 when REGISTRATION_INVITE_CODE is set and inviteCode is invalid', async () => {
+    process.env.REGISTRATION_INVITE_CODE = 'SECRET_INVITE_123';
+
+    const authRouter = require('../../routes/auth');
+    const signupRoute = authRouter.stack.find(layer => layer.route && layer.route.path === '/signup');
+    const signupHandler = signupRoute.route.stack[signupRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: {
+        name: 'New User',
+        email: 'newuser@example.com',
+        password: 'password123',
+        inviteCode: 'WRONG_CODE'
+      },
+      headers: {},
+      ip: '127.0.0.1'
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await signupHandler(req, res);
+
+    assert.strictEqual(resStatus, 403);
+    assert.strictEqual(resJsonData.code, 'INVITE_CODE_REQUIRED');
+
+    delete process.env.REGISTRATION_INVITE_CODE;
+    mock.restoreAll();
+  });
+
+  await t.test('Signup should succeed when valid REGISTRATION_INVITE_CODE is provided', async () => {
+    process.env.REGISTRATION_INVITE_CODE = 'SECRET_INVITE_123';
+
+    mock.method(User.prototype, 'save', async function() { return this; });
+    mock.method(jwt, 'sign', () => 'mocked_signup_token');
+
+    const authRouter = require('../../routes/auth');
+    const signupRoute = authRouter.stack.find(layer => layer.route && layer.route.path === '/signup');
+    const signupHandler = signupRoute.route.stack[signupRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: {
+        name: 'New User',
+        email: 'validuser@example.com',
+        password: 'password123',
+        inviteCode: 'SECRET_INVITE_123'
+      },
+      headers: {},
+      ip: '127.0.0.1'
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await signupHandler(req, res);
+
+    assert.strictEqual(resStatus, 201);
+    assert.strictEqual(resJsonData.token, 'mocked_signup_token');
+
+    delete process.env.REGISTRATION_INVITE_CODE;
+    mock.restoreAll();
+  });
 });

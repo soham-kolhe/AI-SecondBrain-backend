@@ -2,7 +2,7 @@ const { z } = require("zod");
 const FileModel = require("../models/File");
 const FlashcardModel = require("../models/Flashcard");
 const UserAnalytics = require("../models/UserAnalytics");
-const { chatModel, embeddings } = require("../services/aiService");
+const { chatModel, paperChatModel, embeddings } = require("../services/aiService");
 const { Pinecone } = require("@pinecone-database/pinecone");
 const { containsFilter } = require("./regexSafe");
 const { searchYouTube } = require("../services/youtubeService");
@@ -428,6 +428,15 @@ Make sure to format the content inside the details blocks beautifully using stan
     modes: ["test", "study"],
     requiresAuth: false,
     handler: async ({ req, res, filename, activeFile, ownerId }) => {
+      const { checkAndIncrementQuota } = require("../services/quotaService");
+      const quota = await checkAndIncrementQuota(ownerId, "quiz", !!req.user);
+      if (!quota.allowed) {
+        return res.status(quota.status || 429).json({
+          error: quota.message,
+          code: quota.status === 401 ? "AUTH_REQUIRED" : "DAILY_QUOTA_EXCEEDED"
+        });
+      }
+
       const targetFile = filename || activeFile;
       let sourceFile = null;
       if (targetFile) {
@@ -465,8 +474,17 @@ Make sure to format the content inside the details blocks beautifully using stan
     desc: "Timed revision sprint over all active files (default 30m)",
     args: "[minutes]",
     modes: ["test", "study"],
-    requiresAuth: false,
+    requiresAuth: true,
     handler: async ({ req, res, filename, activeFile, ownerId }) => {
+      const { checkAndIncrementQuota } = require("../services/quotaService");
+      const quota = await checkAndIncrementQuota(ownerId, "quiz", true);
+      if (!quota.allowed) {
+        return res.status(quota.status || 429).json({
+          error: quota.message,
+          code: "DAILY_QUOTA_EXCEEDED"
+        });
+      }
+
       // 1. Parse optional minutes argument (default 30)
       const parsedMinutes = parseInt(filename, 10);
       const minutes = !isNaN(parsedMinutes) && parsedMinutes > 0 ? parsedMinutes : 30;
@@ -613,7 +631,7 @@ Make sure to format the content inside the details blocks beautifully using stan
     desc: "Generate sample exam question paper with marking scheme [preset/blueprint]",
     args: "[unit|midterm|final|custom]",
     modes: ["test", "study"],
-    requiresAuth: false,
+    requiresAuth: true,
     handler: async ({ res, filename, activeFile, ownerId }) => {
       let patternSpec = (filename || "midterm").trim();
       let sourceFile = null;
@@ -741,7 +759,7 @@ Provide the solution for EVERY question:
 
 Use crisp, high-standard academic terminology. Ensure the questions test both foundational knowledge and analytical depth.`;
 
-      const aiResponse = await chatModel.invoke([
+      const aiResponse = await (paperChatModel || chatModel).invoke([
         ["system", "You are an expert exam setter. Create rigorous, high-quality exam papers with step-by-step solutions."],
         ["system", `Syllabus Context:\n${context}`],
         ["human", prompt]
@@ -766,7 +784,7 @@ Use crisp, high-standard academic terminology. Ensure the questions test both fo
     desc: "AI Examiner / Viva Voce practice [topic or concept]",
     args: "[topic]",
     modes: ["test", "study"],
-    requiresAuth: false,
+    requiresAuth: true,
     handler: async ({ res, filename, activeFile, ownerId }) => {
       let topic = filename ? filename.trim() : null;
       let sourceFile = null;
