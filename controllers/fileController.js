@@ -155,6 +155,19 @@ exports.deleteFile = async (req, res) => {
 
     await FileModel.findByIdAndDelete(id);
 
+    // Clean up physical file on disk (confirming filePath field on File model)
+    if (file.filePath) {
+      const diskPath = path.resolve(file.filePath);
+      if (fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+          logger.info("Deleted physical file from disk", { filePath: diskPath, ownerId: req.ownerId });
+        } catch (unlinkErr) {
+          logger.warn("Failed to delete physical file from disk", { error: unlinkErr.message, filePath: diskPath });
+        }
+      }
+    }
+
     const pc = new Pinecone({ apiKey: process.env.PINECONE_API_KEY });
     const describeIndex = await pc.describeIndex(process.env.PINECONE_INDEX.trim());
 

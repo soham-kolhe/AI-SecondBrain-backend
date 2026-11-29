@@ -11,30 +11,46 @@ const chatRoutes = require("./routes/chatRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
 
 const app = express();
+
+// Trust proxy for reverse proxies / PaaS (Azure, Render, Heroku)
+app.set("trust proxy", 1);
+
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://localhost:3000',
+  ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',').map(s => s.trim()) : [])
+].filter(Boolean);
+
 app.use(cors({
-  origin: [
-    'http://localhost:5173',
-    'http://localhost:3000',
-    process.env.CLIENT_URL
-  ].filter(Boolean),
+  origin: allowedOrigins,
   credentials: true,
 }));
 app.use(cookieParser());
 app.use(express.json());
 
+// Health check endpoint for cloud probes
+app.get(["/health", "/api/health"], (req, res) => {
+  res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+});
+
 // Connect Database
 connectDB();
 
-// Mount Routes
-app.use("/auth", authRoutes);
-app.use("/files", fileRoutes); 
-app.use("/chat", chatRoutes);  
-app.use("/analytics", analyticsRoutes);
+// Mount Routes (supporting both direct root calls and /api prefixed calls)
+const mountRoutes = (prefix = "") => {
+  app.use(`${prefix}/auth`, authRoutes);
+  app.use(`${prefix}/files`, fileRoutes); 
+  app.use(`${prefix}/chat`, chatRoutes);  
+  app.use(`${prefix}/analytics`, analyticsRoutes);
 
-// Legacy root-level paths (used by client for /ingest, /ask, /proactive-review, /track-performance)
-app.use("/", fileRoutes);
-app.use("/", chatRoutes);
-app.use("/", analyticsRoutes);
+  // Legacy paths (/ingest, /ask, /proactive-review, /track-performance)
+  app.use(`${prefix}`, fileRoutes);
+  app.use(`${prefix}`, chatRoutes);
+  app.use(`${prefix}`, analyticsRoutes);
+};
+
+mountRoutes("");
+mountRoutes("/api");
 
 // Centralized error handler
 app.use((err, req, res, next) => {
@@ -44,4 +60,5 @@ app.use((err, req, res, next) => {
   });
 });
 
-app.listen(5000, () => console.log("🚀 Server on 5000"));
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => console.log(`🚀 Server on ${PORT}`));

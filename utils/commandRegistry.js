@@ -179,7 +179,7 @@ async function generateMCQs({ contextQuery, promptText, count = 10, ownerId, isU
     throw new Error("Invalid MCQ structure returned by AI model");
   }
 
-  const formattedFlashcards = quizData.mcqs.map((q) => ({
+  let formattedFlashcards = quizData.mcqs.map((q) => ({
     ...q,
     correctAnswer: q.correct,
   }));
@@ -195,7 +195,13 @@ async function generateMCQs({ contextQuery, promptText, count = 10, ownerId, isU
       explanation: q.explanation || q.citation || "No explanation provided.",
       nextReviewDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
     }));
-    await FlashcardModel.insertMany(flashcardsToSave);
+    const savedCards = await FlashcardModel.insertMany(flashcardsToSave);
+    if (Array.isArray(savedCards)) {
+      formattedFlashcards = savedCards.map((savedCard, idx) => ({
+        ...formattedFlashcards[idx],
+        _id: savedCard._id,
+      }));
+    }
   }
 
   return {

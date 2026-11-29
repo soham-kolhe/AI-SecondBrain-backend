@@ -18,6 +18,7 @@ const { mock } = require('node:test');
 // Mock Models
 const ChatSession = require('../../models/ChatSession');
 const FileModel = require('../../models/File');
+const FlashcardModel = require('../../models/Flashcard');
 const { chatModel, embeddings } = require('../../services/aiService');
 const { Pinecone } = require('@pinecone-database/pinecone');
 
@@ -172,6 +173,52 @@ test('Chat Router & RAG Controller Integration', async (t) => {
 
     assert.strictEqual(resStatus, 200);
     assert.strictEqual(resJsonData.flashcards.length, 1);
+
+    mock.restoreAll();
+  });
+
+  await t.test('askChat should attach _id to flashcards when a logged-in user runs /quiz', async () => {
+    mock.method(FileModel, 'findOne', async () => ({ name: 'notes.pdf', userId: 'user-789' }));
+    mock.method(Pinecone.prototype, 'describeIndex', async () => ({ host: 'fake-pinecone-host.com' }));
+    mock.method(global, 'fetch', async () => ({
+      json: async () => ({ matches: [{ score: 0.9, metadata: { source: 'notes.pdf', text: 'Sample text.' } }] })
+    }));
+    mock.method(embeddings, 'embedQuery', async () => new Array(1536).fill(0));
+    mock.method(chatModel, 'withStructuredOutput', () => ({
+      invoke: async () => ({
+        mcqs: [{ question: 'What is photosynthesis?', options: ['A','B','C','D'], correct: 'A', explanation: 'Process of plants' }]
+      })
+    }));
+    mock.method(FlashcardModel, 'insertMany', async (cardsToSave) => {
+      return cardsToSave.map((c, i) => ({
+        ...c,
+        _id: `mock_saved_card_id_${i}`,
+      }));
+    });
+
+    const chatRouter = require('../../routes/chatRoutes');
+    const askRoute = chatRouter.stack.find(layer => layer.route && layer.route.path === '/ask');
+    const askHandler = askRoute.route.stack[askRoute.route.stack.length - 1].handle;
+
+    let resStatus = 200;
+    let resJsonData = null;
+
+    const req = {
+      body: { question: '/quiz' },
+      ownerId: 'user-789',
+      user: { id: 'user-789' }
+    };
+
+    const res = {
+      status(code) { resStatus = code; return this; },
+      json(data) { resJsonData = data; return this; }
+    };
+
+    await askHandler(req, res);
+
+    assert.strictEqual(resStatus, 200);
+    assert.strictEqual(resJsonData.flashcards.length, 1);
+    assert.strictEqual(resJsonData.flashcards[0]._id, 'mock_saved_card_id_0');
 
     mock.restoreAll();
   });
